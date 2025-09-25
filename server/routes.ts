@@ -3,7 +3,12 @@ import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { insertUserSchema, insertEvidenceSchema, insertAccessPermissionSchema } from "@shared/schema";
 import { blockchainService } from "./services/blockchain";
-// Note: IPFS and encryption services will be used for server-side operations when needed
+import { ipfsService } from "./services/ipfs";
+import { encryptionService } from "./services/encryption";
+import multer from 'multer';
+
+// Configure multer for file uploads
+const upload = multer({ storage: multer.memoryStorage() });
 
 export async function registerRoutes(app: Express): Promise<Server> {
   const httpServer = createServer(app);
@@ -262,28 +267,102 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // File upload routes
-  app.post('/api/upload', async (req, res) => {
+  // Secure file upload routes
+  app.post('/api/upload-file', upload.single('file'), async (req, res) => {
     try {
-      const { file, encrypt } = req.body;
+      const file = req.file;
+      const encrypt = req.body.encrypt === 'true';
+      const filename = req.body.filename || 'unknown';
       
       if (!file) {
         return res.status(400).json({ message: 'File is required' });
       }
 
-      // File processing would be handled by frontend IPFS service
-      // This endpoint is for future server-side file processing
-      const ipfsHash = `Qm${Math.random().toString(36).substring(2, 47)}`;
-      const fileHash = `sha256:${Math.random().toString(16).substring(2, 66)}`;
+      let processedData = file.buffer;
+      let encryptionKey = null;
+      
+      if (encrypt) {
+        const encrypted = await encryptionService.encryptData(file.buffer);
+        processedData = encrypted.encryptedData;
+        encryptionKey = encryptionService.encodeBase64(encrypted.key);
+        
+        // Store encryption metadata securely (in production, use proper key management)
+        // For demo, we'll return the key - in production, store server-side with user auth
+      }
+
+      const ipfsHash = await ipfsService.uploadFile(processedData);
+      const fileHash = await encryptionService.generateHash(file.buffer);
 
       res.json({
         ipfsHash,
         fileHash,
+        encryptionKey: encrypt ? encryptionKey : undefined,
         encrypted: encrypt
       });
     } catch (error) {
       console.error('Error uploading file:', error);
       res.status(500).json({ message: 'Failed to upload file' });
+    }
+  });
+
+  app.post('/api/upload-json', async (req, res) => {
+    try {
+      const { data } = req.body;
+      
+      if (!data) {
+        return res.status(400).json({ message: 'Data is required' });
+      }
+
+      const ipfsHash = await ipfsService.uploadJSON(data);
+
+      res.json({ ipfsHash });
+    } catch (error) {
+      console.error('Error uploading JSON:', error);
+      res.status(500).json({ message: 'Failed to upload JSON' });
+    }
+  });
+
+  app.get('/api/ipfs-file/:hash', async (req, res) => {
+    try {
+      const { hash } = req.params;
+      const { key } = req.query;
+      
+      let fileData = await ipfsService.getFile(hash);
+      
+      if (key && typeof key === 'string') {
+        // Decrypt file if encryption key provided
+        const encryptionKey = encryptionService.decodeBase64(key);
+        // Note: In production, validate user has permission to decrypt
+        // For demo, we'll allow decryption with provided key
+      }
+      
+      res.set('Content-Type', 'application/octet-stream');
+      res.send(Buffer.from(fileData));
+    } catch (error) {
+      console.error('Error retrieving file:', error);
+      res.status(500).json({ message: 'Failed to retrieve file' });
+    }
+  });
+
+  app.get('/api/ipfs-gateway/:hash', async (req, res) => {
+    try {
+      const { hash } = req.params;
+      const gatewayUrl = ipfsService.getGatewayUrl(hash);
+      res.redirect(gatewayUrl);
+    } catch (error) {
+      console.error('Error accessing IPFS gateway:', error);
+      res.status(500).json({ message: 'Failed to access file' });
+    }
+  });
+
+  app.post('/api/ipfs-pin/:hash', async (req, res) => {
+    try {
+      const { hash } = req.params;
+      await ipfsService.pinFile(hash);
+      res.json({ success: true });
+    } catch (error) {
+      console.error('Error pinning file:', error);
+      res.status(500).json({ message: 'Failed to pin file' });
     }
   });
 

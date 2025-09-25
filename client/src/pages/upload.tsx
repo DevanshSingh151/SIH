@@ -93,15 +93,21 @@ export default function Upload() {
     try {
       setIsUploading(true);
 
-      // Process files
+      // Process files using secure server-side IPFS
       const filePromises = selectedFiles.map(async (file) => {
-        // Generate file hash
-        const fileHash = await cryptoService.generateFileHash(file);
+        // Generate file hash locally for verification
+        const localFileHash = await cryptoService.generateFileHash(file);
         
-        // Upload to IPFS
-        const ipfsHash = await ipfsService.uploadFile(file, data.encrypted);
+        // Upload to IPFS via secure server endpoint
+        const uploadResult = await ipfsService.uploadFile(file, data.encrypted);
         
-        return { file, fileHash, ipfsHash };
+        return { 
+          file, 
+          localFileHash, 
+          ipfsHash: uploadResult.ipfsHash,
+          serverFileHash: uploadResult.fileHash,
+          encryptionKey: uploadResult.encryptionKey
+        };
       });
 
       const processedFiles = await Promise.all(filePromises);
@@ -115,8 +121,11 @@ export default function Upload() {
           name: f.file.name,
           size: f.file.size,
           type: f.file.type,
-          hash: f.fileHash,
+          localHash: f.localFileHash,
+          serverHash: f.serverFileHash,
           ipfsHash: f.ipfsHash,
+          encryptionKey: f.encryptionKey,
+          encrypted: data.encrypted
         })),
         timestamp: Date.now(),
         owner: address,
@@ -127,9 +136,9 @@ export default function Upload() {
       // Upload metadata to IPFS
       const metadataHash = await ipfsService.uploadJSON(metadata);
       
-      // Generate combined hash for blockchain
+      // Generate combined hash for blockchain using server hashes for consistency
       const combinedHash = await cryptoService.generateHash(
-        JSON.stringify(processedFiles.map(f => f.fileHash).sort())
+        JSON.stringify(processedFiles.map(f => f.serverFileHash).sort())
       );
 
       // Store on blockchain
